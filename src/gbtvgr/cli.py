@@ -33,6 +33,7 @@ FORMATS = [
     ("link",     "level.link",       "doorways, PVS lists and the nav join for a grafted room"),
     ("catalogue", "level.catalogue", "every shipped section, camera path, animation and cue, indexed"),
     ("slice",    "level.slicer",     "what a section shows from a viewpoint: report, slice, backdrop"),
+    ("pack",     "pack",             "proton pack looks: finishes, the Y cyclotron, the model contract"),
 ]
 
 _BY_CLI = {name.replace("_", "-"): mod for name, mod, _ in FORMATS}
