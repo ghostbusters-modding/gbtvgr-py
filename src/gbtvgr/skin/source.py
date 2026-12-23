@@ -1,4 +1,4 @@
-"""Source models: GLB (skinned or static) and OBJ+MTL, as primitives plus an optional skeleton."""
+"""Source models: GLB (skinned or static), OBJ+MTL and game .bfm bodies, as primitives plus an optional skeleton."""
 # Copyright (C) 2026 Colin Sullivan and contributors
 # SPDX-License-Identifier: GPL-2.0-only
 import json, os, re, struct
@@ -160,8 +160,33 @@ def load_obj(path):
     return {'prims': prims, 'skel': None}
 
 
-def load(path):
+def load_bfm(path, lib):
+    """A game body: one primitive per packet, weights on its own .skb, already in game space."""
+    from ..mesh import bfm
+    from .retarget import Rig
+    data = open(path, 'rb').read()
+    skl = bfm.nm(bfm.parse(data)['skeleton'])
+    rig = Rig(data, lib.read('skeletal\\' + skl.rsplit('.', 1)[0] + '.skb'))
+    m = rig.m; prims = []
+    for p in m['packets'][0]:
+        v = bfm.decode_vertices(p); pal = np.array(m['lists'][p['list']])
+        w = np.array(v['weights'], float)
+        w /= w.sum(1, keepdims=True)   # half weights can sum a little off one, which shrinks the mesh
+        prims.append({'mat': bfm.nm(m['materials'][p['mat']]['ref']), 'slot': p['mat'],
+                      'part': bfm.nm(m['parts'][p['parts'][0]]['name']), 'color': [1, 1, 1, 1], 'image': None,
+                      'pos': np.array(v['pos'], float), 'nrm': np.array(v['normal'], float),
+                      'tan': np.array(v['tangent'], float), 'bin': np.array(v['binormal'], float),
+                      'uv': np.array(v['uv0'], float), 'tris': np.array(bfm.decode_tris(p), int),
+                      'joints': pal[np.array(v['bones'], int)], 'weights': w})
+    bind = np.tile(np.eye(4), (len(rig.bones), 1, 1)); bind[:, :3, 3] = rig.joints
+    skel = {'names': [b['name'] for b in rig.bones], 'parent': [b['parent'] for b in rig.bones],
+            'bind': bind, 'basis': np.eye(3), 'floor': 0.0}
+    return {'prims': prims, 'skel': skel}
+
+
+def load(path, lib=None):
     ext = os.path.splitext(path)[1].lower()
     if ext == '.glb': return load_glb(path)
     if ext == '.obj': return load_obj(path)
+    if ext == '.bfm': return load_bfm(path, lib)
     raise ValueError('%s: convert to .glb or .obj first' % path)

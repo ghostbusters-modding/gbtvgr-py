@@ -57,7 +57,7 @@ def light_record(node, section_indices):
     r, g, b = node.color
     par = list(LIGHT_PARAMS)
     par[2] = (r << 16) | (g << 8) | b
-    par[4] = struct.unpack('<I', struct.pack('<f', node.radius))[0]
+    par[4] = struct.unpack('<I', struct.pack('<f', node.radius * 3.0 ** 0.5))[0]
     name = node.name.encode('latin1')[:0x1F]
     pos = node.world_pos()
     return {
@@ -65,7 +65,8 @@ def light_record(node, section_indices):
         'pos': struct.pack('<3f', *pos),
         'b': struct.pack('<3f', 0.0, 0.0, 0.0),
         'scal': struct.pack('<12I', *par),
-        'vec': struct.pack('<3f', node.radius, node.radius, node.radius),
+        # the game lights actors out to half the box size
+        'vec': struct.pack('<3f', 2 * node.radius, 2 * node.radius, 2 * node.radius),
         'f48': struct.pack('<f', 1.0),
         'idx': b''.join(struct.pack('<I', s) for s in sorted(set(section_indices))),
         'name1': OMNI_FALLOFF.ljust(0x40, b'\0'),

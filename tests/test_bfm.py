@@ -80,3 +80,31 @@ def test_ghostbuster_rigs_match(skb_corpus):
             fn = os.path.join(skb_corpus, "skeletal", "ghostbuster", c + s + ".skb")
             names.add(tuple((b["name"], b["parent"]) for b in bfm.read_skb_bones(open(fn, "rb").read())))
     assert len(names) == 1 and len(next(iter(names))) == 148
+
+
+def test_to_glb(bfm_corpus, skb_corpus, tmp_path):
+    """The .glb keeps every vertex, mirrored in x, and maps palette slots to skeleton bones."""
+    import json
+    import struct
+    fn = os.path.join(bfm_corpus, "skeletal", "ghostbuster", "gb_player.bfm")
+    out = tmp_path / "gb_player.glb"
+    ok(gbtvgr("bfm", "to-glb", fn, out, "--skb", os.path.join(skb_corpus, "skeletal", "ghostbuster", "gb_player.skb")))
+    d = out.read_bytes()
+    jl = struct.unpack_from("<I", d, 12)[0]
+    js, bin_ = json.loads(d[20:20 + jl]), d[28 + jl:]
+    m = bfm.parse(open(fn, "rb").read())
+
+    def acc(i, fmt):
+        a = js["accessors"][i]
+        v = js["bufferViews"][a["bufferView"]]
+        n = {"VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
+        flat = struct.unpack_from("<%d%s" % (a["count"] * n, fmt), bin_, v["byteOffset"])
+        return [flat[i:i + n] for i in range(0, len(flat), n)]
+
+    assert len(js["skins"][0]["joints"]) == 148 and len(js["meshes"]) == len(m["parts"])
+    p = min((q for q in m["packets"][0] if q["ntris"]), key=lambda q: q["parts"][0])
+    prim = js["meshes"][0]["primitives"][0]["attributes"]
+    v, pal = bfm.decode_vertices(p), m["lists"][p["list"]]
+    assert [(-x, y, z) for x, y, z in v["pos"]] == [tuple(q) for q in acc(prim["POSITION"], "f")]
+    for j, bi, w in zip(acc(prim["JOINTS_0"], "H"), v["bones"], v["weights"]):
+        assert all(a == pal[b] for a, b, x in zip(j, bi, w) if x > 0)

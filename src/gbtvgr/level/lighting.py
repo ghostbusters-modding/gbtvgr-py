@@ -21,7 +21,7 @@ from .sections import DECL_LM64, GEOM_LIGHTMAP
 
 AX = {'x': 0, 'y': 1, 'z': 2}
 TILE_SIZE = (64, 32)          # the smallest retail tile: a size the engine has drawn
-MID_GREY = (128.0, 128.0, 128.0)   # neutral: the lightmap shader doubles what it samples
+MID_GREY = (176.0, 176.0, 176.0)   # the texture at full brightness: 128 is black
 LM_SLOTS = (0, 1, 2, 5, 8)    # what a mesh must already carry to become lightmapped
 
 

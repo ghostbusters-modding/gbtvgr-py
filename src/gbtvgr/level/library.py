@@ -273,7 +273,7 @@ class Library:
 
     # -- the material scan ----------------------------------------------------------
     def _cache_key(self):
-        parts = []
+        parts = ['v2']                # bump when MaterialInfo changes meaning
         for p in self.pods:
             st = os.stat(p.path)
             parts.append('%s:%d:%d' % (os.path.basename(p.path).lower(), st.st_size,

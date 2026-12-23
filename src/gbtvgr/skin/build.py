@@ -7,14 +7,20 @@ Commands:
   targets                                                  the characters a recipe can name
 
 Recipe:
-  source = "model.glb"          # .glb or .obj, relative to the recipe
-  rig = "mixamo"                # the source's bone names; "auto" rigs an unrigged human
+  source = "model.glb"          # .glb, .obj, or a game body .bfm (its .skb comes from the game)
+  source_nopack = "body.bfm"    # optional: the source for the *_nopack targets
+  rig = "mixamo"                # the source's bone names; "auto" rigs an unrigged human, "human" for a .bfm
   targets = ["rookie", "peter"]
+  size = 0.9                    # optional: slimmer and smaller around the same joints
+  height = 5.6                  # optional: the target bones take the source's lengths at this height
+  take_parts = ["part_head"]    # .bfm only: parts to move whole, replacing the target's part
+  take_materials = ["face"]     # .bfm only: packets to move, replacing the target's on the same part and slot
   [material]
   name = "hazmat"               # also the texture stem
   dir = 'char\\HZ\\hazmat'      # layer path; files land under art\\<dir>
   template = "jumpsuit_gloves"  # a shipped skinned material to clone
-  mode = "swatch"               # flat colours from [material.colors], or "texture" to use the source's images
+  mode = "swatch"               # flat colours from [material.colors], "texture" to use the source's images,
+                                #   or "keep" to keep the source's own material refs (no files written)
   [material.colors]
   "source material" = [[r, g, b], specular]
 """
@@ -31,7 +37,8 @@ from .rigs import SOURCE_RIGS, TARGETS
 def read_recipe(path):
     with open(path, 'rb') as fh:
         r = tomllib.load(fh)
-    r['source'] = os.path.join(os.path.dirname(os.path.abspath(path)), r['source'])
+    for k in ('source', 'source_nopack'):
+        if k in r: r[k] = os.path.join(os.path.dirname(os.path.abspath(path)), r[k])
     return r
 
 
@@ -43,6 +50,8 @@ def canonical(skel, rig_name):
 def materials(recipe, prims, lib):
     """-> {source material: (ref, uv function)}, {out path: bytes}."""
     mc = recipe['material']; files = {}
+    if mc.get('mode') == 'keep':
+        return {p['mat']: (p['mat'], lambda uv: uv) for p in prims}, files
     template = lib.read('materials\\%s.mtb' % mc['template'])
     art = 'art\\' + mc['dir']
     if mc.get('mode', 'swatch') == 'swatch':
@@ -83,25 +92,39 @@ def _unshift(uv):
     return uv
 
 
-def build(recipe, lib, obj_dir=None):
-    src = source.load(recipe['source'])
+def load_source(recipe, key, lib):
+    src = source.load(recipe[key], lib)
     prims = [p for p in src['prims'] if p['mat'] not in recipe.get('drop_materials', [])]
+    if 'take_parts' in recipe or 'take_materials' in recipe:
+        prims = [dict(p, whole=p.get('part') in recipe.get('take_parts', [])) for p in prims
+                 if p.get('part') in recipe.get('take_parts', []) or p['mat'] in recipe.get('take_materials', [])]
     if recipe['rig'] == 'auto':
         from . import autorig
         skel, prims = autorig.rig(prims, recipe.get('autorig', {}))
     else:
         skel = canonical(src['skel'], recipe['rig'])
-    mats, files = materials(recipe, prims, lib)
+    return skel, prims
+
+
+def build(recipe, lib, obj_dir=None):
+    body = load_source(recipe, 'source', lib)
+    mats, files = materials(recipe, body[1], lib)
+    alt = body
+    if 'source_nopack' in recipe:
+        alt = load_source(recipe, 'source_nopack', lib)
+        mats.update(materials(recipe, alt[1], lib)[0])
     report = {}
     for who in recipe['targets']:
         prof = TARGETS[who]
         for f in prof['files']:
+            skel, prims = alt if f.endswith('_nopack') else body
             base = 'skeletal\\%s\\%s' % (prof['dir'], f)
             rig = retarget.Rig(lib.read(base + '.bfm'), lib.read(base + '.skb'))
-            posed, scale = retarget.pose(skel, prims, rig)
+            ratios = retarget.refit(skel, prims, rig, recipe['height']) if 'height' in recipe else None
+            posed, scale = retarget.pose(skel, prims, rig, recipe.get('size', 1.0))
             data, info = emit.build_mesh(rig, posed, prof, mats, recipe.get('compact_materials', False))
             files[base + '.bfm'] = data
-            report[f] = dict(info, scale=round(float(scale), 4))
+            report[f] = dict(info, scale=round(float(scale), 4), **({'refit': ratios} if ratios else {}))
             if obj_dir: write_obj(os.path.join(obj_dir, f + '.obj'), data, set(r for r, _ in mats.values()))
     return files, report
 

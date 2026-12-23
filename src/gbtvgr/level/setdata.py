@@ -133,7 +133,7 @@ class SetLight:
         self.params = list(struct.unpack('<12I', raw['scal']))
         c = self.params[2]
         self.color = ((c >> 16) & 255, (c >> 8) & 255, c & 255)
-        self.radius = struct.unpack('<f', struct.pack('<I', self.params[4]))[0]
+        self.radius = struct.unpack('<f', raw['vec'][:4])[0] / 2.0
         self.sections = list(np.frombuffer(raw['idx'], dtype='<u4'))
 
 

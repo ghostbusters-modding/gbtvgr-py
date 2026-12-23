@@ -40,8 +40,7 @@ class MaterialInfo:
 
     @property
     def diffuse(self):
-        """Best-guess colour layer: type alone does not distinguish diff from
-        bump/spec (both are often type 0), so the name decides instead."""
+        """Best-guess colour layer by name: some materials put a _diff texture on a non-zero type."""
         if not self.layers:
             return None
         bad = ('_bump', '_spec', '_norm', '_glow', '_nrm')
@@ -98,7 +97,7 @@ def info(name, blob_or_record):
     for l in rec['layers']:
         n = cstr(l['name'])
         if n:
-            layers.append((struct.unpack('<I', l['fac'])[0], n))
+            layers.append((struct.unpack('<I', l['fa8'])[0], n))
     return MaterialInfo(name, mask, layers, flags)
 
 

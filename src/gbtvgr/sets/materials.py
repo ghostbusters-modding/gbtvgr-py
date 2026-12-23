@@ -36,7 +36,7 @@ def material_layers(mat):
     for l in mat['layers']:
         name = layer_name(l['name'])
         if name:
-            out.append((struct.unpack('<I', l['fac'])[0], name))
+            out.append((struct.unpack('<I', l['fa8'])[0], name))
     return out
 
 

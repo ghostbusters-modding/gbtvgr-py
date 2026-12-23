@@ -100,6 +100,12 @@ def landmarks(Q, T, cfg=None):
     yhd = yn + HEAD_T * (H - yn)
     J['bone_head'] = np.array([0, yhd, _centroid(Q, yhd - 0.03 * H, yhd + 0.03 * H, -0.1 * H, 0.1 * H)[2]])
     J['bone_head_top'] = np.array([0, H, J['bone_head'][2]])
+    if cfg.get('spine') == 'line':
+        # thin-slice centroids zig-zag on low-poly rips, and the retarget shears the torso at every kink
+        zh = _centroid(Q, yh - 0.05 * H, yh + 0.05 * H, -0.1 * H, 0.1 * H)[2]
+        zn = J['bone_head'][2]   # a collar or ascot drags the neck slice forward
+        for name in ('bone_hips', *SPINE_T, 'bone_neck'):
+            J[name][2] = zh + (J[name][1] - yh) / (yn - yh) * (zn - zh)
     ys = yh + SHOULDER_T * (yn - yh)
     chest = Q[(Q[:, 1] > J['bone_spine3'][1] - 0.01 * H) & (Q[:, 1] < J['bone_spine3'][1] + 0.01 * H)
               & (np.abs(Q[:, 0]) < 0.2 * H)]
@@ -111,7 +117,7 @@ def landmarks(Q, T, cfg=None):
         th = _centroid(Q, yc - 0.06 * H, yc - 0.02 * H, *box)
         kn = _centroid(Q, 0.525 * yc - 0.02 * H, 0.525 * yc + 0.02 * H, *box)
         an = _centroid(Q, 0.035 * H, 0.06 * H, *box)
-        J['bone_%s_thigh' % s] = np.array([th[0], yc, th[2]])
+        J['bone_%s_thigh' % s] = np.array([th[0], yc, J['bone_hips'][2] if cfg.get('spine') == 'line' else th[2]])
         J['bone_%s_calf' % s] = kn
         J['bone_%s_ankle' % s] = an
         side = Q[(Q[:, 1] < 0.04 * H) & (sg * Q[:, 0] > 0)]
@@ -181,6 +187,10 @@ def rig(prims, cfg):
     for i, n in enumerate(names): bind[i][:3, 3] = to_src(J[n])
     skel = {'names': names, 'parent': [names.index(PARENT[n]) if PARENT[n] else -1 for n in names],
             'bind': bind, 'frame': B, 'height': H, 'joints_frame': J}
+    if cfg.get('basis') == 'frame':
+        # a quadruped's hips -> head leans far forward, and the retarget would take that as up
+        skel['basis'] = np.array([-B[0], B[1], B[2]])
+        skel['floor'] = (P @ skel['basis'].T)[:, 1].min()
     arm_rows = None
     if cfg.get('arm_materials'):
         arm_rows = np.concatenate([np.full(len(p['pos']), p['mat'] in cfg['arm_materials']) for p in prims])

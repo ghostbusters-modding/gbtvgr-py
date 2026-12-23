@@ -10,6 +10,7 @@ Commands:
   roundtrip-test <dir>               verify every .bfm under dir
   vertex-test <dir>                  decode->encode every packet's vertices, must be byte-identical
   skb-info <file.skb>                bone names, parents and mirrors
+  to-glb <file.bfm> <out.glb>        rigged glTF for Blender (--skb file, or --game dir)
 """
 # Copyright (C) 2026 Colin Sullivan and contributors
 # SPDX-License-Identifier: GPL-2.0-only
@@ -213,6 +214,89 @@ def read_skb_bones(d):
     return bones
 
 
+# --- glTF export ---------------------------------------------------------------
+def _mx(v):
+    # The game draws left-handed. Negate x so that Blender shows the character's left on its left.
+    return (-v[0], v[1], v[2])
+
+def bind_joints(m, bones):
+    """World position of each joint in bind pose. All bind rotations are identity."""
+    A = list(struct.iter_unpack('<3f', m['bone_a']))
+    world = []
+    for i, b in enumerate(bones):
+        p = world[b['parent']] if b['parent'] >= 0 else (0.0, 0.0, 0.0)
+        world.append(tuple(p[k] + A[i][k] for k in range(3)))
+    return A, world
+
+def _tag_node(t):
+    x = struct.unpack('<16f', t['xform'])   # rows 0-2 rotation, row 3 translation, col 3 is fill
+    node = {'name': 'tag_' + nm(t['name']), 'translation': list(_mx(x[12:15])),
+            'extras': {'gb_tag': nm(t['name'])}}
+    # transposed to column vectors, and mirrored like the positions
+    r = [[x[c * 4 + k] * (-1 if (k == 0) != (c == 0) else 1) for c in range(3)] for k in range(3)]
+    det = (r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+           + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]))
+    if abs(det - 1) < 1e-3:   # tether_cone ships a collapsed matrix
+        from .gltf import quat_from_matrix
+        node['rotation'] = quat_from_matrix(r)
+    return node
+
+def to_glb(m, bones, art=None):
+    """A rigged .glb in game units (feet): a skinned mesh per part, bind-pose joints, tags as empties."""
+    from .gltf import Doc, FLOAT, U16, ARRAY, ELEMENTS, add_materials
+    if len(bones) != len(m['bone_c']) // 4:
+        raise ValueError('skeleton has %d bones, the mesh has %d' % (len(bones), len(m['bone_c']) // 4))
+    g = Doc('gbtvgr bfm to-glb')
+    scene = g.j['scenes'][0]
+    scene['extras'] = {'gb_skeleton': nm(m['skeleton'])}
+    A, world = bind_joints(m, bones)
+    for i, b in enumerate(bones):
+        g.add('nodes', {'name': b['name'], 'translation': list(_mx(A[i]))})
+    for i, b in enumerate(bones):
+        if b['parent'] >= 0:
+            g.j['nodes'][b['parent']].setdefault('children', []).append(i)
+        else:
+            scene['nodes'].append(i)
+    ibm = [(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1) for x, y, z in map(_mx, world)]
+    g.add('skins', {'joints': list(range(len(bones))), 'inverseBindMatrices': g.accessor(ibm, 'MAT4', FLOAT)})
+    for t in m['tags']:
+        n = g.add('nodes', _tag_node(t))
+        if t['bone'] >= 0:
+            g.j['nodes'][t['bone']].setdefault('children', []).append(n)
+        else:
+            scene['nodes'].append(n)
+    add_materials(g, m['materials'], art)
+    by_part = {}
+    for p in m['packets'][0] if m['packets'] else ():
+        if p['ntris']:
+            by_part.setdefault(p['parts'][0] if p['parts'] else 0, []).append(p)
+    for part, packets in sorted(by_part.items()):
+        prims = []
+        for p in packets:
+            v, pal = decode_vertices(p), m['lists'][p['list']]
+            nrm = [_mx(n) for n in v['normal']]
+            nrm = [tuple(c / l for c in n) if l else (0.0, 1.0, 0.0)
+                   for n, l in ((n, sum(c * c for c in n) ** 0.5) for n in nrm)]
+            joints = [tuple(pal[j] if w > 0 else 0 for j, w in zip(bi, ws)) for bi, ws in zip(v['bones'], v['weights'])]
+            weights = [tuple(w / sum(ws) for w in ws) for ws in v['weights']]
+            att = {'POSITION': g.accessor([_mx(q) for q in v['pos']], 'VEC3', FLOAT, ARRAY, True),
+                   'NORMAL': g.accessor(nrm, 'VEC3', FLOAT, ARRAY),
+                   'TEXCOORD_0': g.accessor(v['uv0'], 'VEC2', FLOAT, ARRAY),
+                   'JOINTS_0': g.accessor(joints, 'VEC4', U16, ARRAY),
+                   'WEIGHTS_0': g.accessor(weights, 'VEC4', FLOAT, ARRAY)}
+            uv1 = v.get('uv1') or v.get('uv1f')
+            if uv1:
+                att['TEXCOORD_1'] = g.accessor(uv1, 'VEC2', FLOAT, ARRAY)
+            # the x mirror turns the winding inside out
+            idx = [i for a, b, c in decode_tris(p) for i in (a, c, b)]
+            prims.append({'attributes': att, 'indices': g.accessor(idx, 'SCALAR', U16, ELEMENTS),
+                          'material': p['mat'], 'mode': 4})
+        name = nm(m['parts'][part]['name']) if part < len(m['parts']) else 'part%d' % part
+        mesh = g.add('meshes', {'name': name, 'primitives': prims})
+        scene['nodes'].append(g.add('nodes', {'name': name, 'mesh': mesh, 'skin': 0}))
+    return g.glb()
+
+
 # --- commands ----------------------------------------------------------------
 def cmd_info(a):
     d = _read(a.infile)
@@ -283,6 +367,37 @@ def cmd_skb_info(a):
         mirror = bones[b['mirror']]['name'] if b['mirror'] >= 0 else '-'
         print('  %3d %-24s parent=%-24s mirror=%s' % (i, b['name'], parent, mirror))
 
+def _skeleton_bytes(m, a):
+    if a.skb:
+        return _read(a.skb)
+    name = 'skeletal\\' + os.path.splitext(nm(m['skeleton']))[0] + '.skb'
+    if a.game:
+        from ..archive.assets import ArtIndex
+        d = ArtIndex(a.game).read(name)
+        if d is None:
+            raise SystemExit('%s is not in the game archives' % name)
+        return d
+    # an extracted tree that holds COMMON.POD and W64MODEL.POD side by side
+    parts = os.path.abspath(a.infile).split(os.sep)
+    if 'skeletal' in parts:
+        root = os.sep.join(parts[:len(parts) - 1 - parts[::-1].index('skeletal')])
+        path = os.path.join(root, *name.split('\\'))
+        if os.path.isfile(path):
+            return _read(path)
+    raise SystemExit('cannot find %s: give --skb or --game' % name)
+
+def cmd_to_glb(a):
+    m = parse(_read(a.infile))
+    bones = read_skb_bones(_skeleton_bytes(m, a))
+    art = None
+    if a.game:
+        from ..archive.assets import ArtIndex
+        art = ArtIndex(a.game)
+    with open(a.outfile, 'wb') as fh:
+        fh.write(to_glb(m, bones, art))
+    print('%s: %d bone(s), %d part(s), %d tag(s) -> %s'
+          % (a.infile, len(bones), len(m['parts']), len(m['tags']), a.outfile))
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -298,6 +413,11 @@ def main():
     p = sub.add_parser('vertex-test'); p.add_argument('dir'); p.set_defaults(fn=cmd_vertex_test)
 
     p = sub.add_parser('skb-info'); p.add_argument('infile'); p.set_defaults(fn=cmd_skb_info)
+
+    p = sub.add_parser('to-glb'); p.add_argument('infile'); p.add_argument('outfile')
+    p.add_argument('--skb', help='the skeleton; default: from --game, or beside an extracted tree')
+    p.add_argument('--game', help='game directory: the skeleton out of COMMON.POD, and textures')
+    p.set_defaults(fn=cmd_to_glb)
 
     a = ap.parse_args()
     rc = a.fn(a)

@@ -13,6 +13,7 @@ Commands:
   mtb-roundtrip-test <dir>         verify every .mtb under dir
   to-obj <file.smb> <out.obj>      geometry+uv+normals (+ .json sidecar, .mtl, collision obj)
   from-obj <in.obj> <out.smb>      build a new .smb (see the subcommand's --help)
+  to-glb <file.smb> <out.glb>      glTF for Blender, posed, textured with --game dir
 """
 import argparse, glob, json, os, struct, sys
 
@@ -324,6 +325,53 @@ def cmd_to_obj(a):
           (a.outfile, mtl, base_noext, len(m['parts']), len(m['collisions']), len(m['materials'])))
 
 
+
+def to_glb(m, art=None):
+    """A .glb in game units (feet): one mesh per part, stood in pose 0, x mirrored like bfm to-glb."""
+    from .gltf import Doc, FLOAT, U16, ARRAY, ELEMENTS, add_materials
+    from ..smb import _apply, _quat_matrix
+    g = Doc('gbtvgr smb to-glb')
+    add_materials(g, m['materials'], art)
+    # A child's row repeats its parent's, so rows are absolute. Composing them misplaces 18 corpus models.
+    poses = [(_quat_matrix(struct.unpack('<4f', q)), struct.unpack('<3f', t)) for q, t in m['poses'][0]] \
+        if m['poses'] else [(((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0))] * len(m['parts'])
+    zero = (0.0, 0.0, 0.0)
+    for pi, p in enumerate(m['parts']):
+        if not p['nprims']:
+            continue
+        po, no, uo = geo_offsets(p['decl'])
+        st, vd = decl_stride(p['decl']), p['vdata']
+        R, t = poses[pi]
+        pos, nrm, uv = [], [], []
+        for v in range(p['nverts']):
+            x, y, z = _apply(R, t, struct.unpack_from('<3f', vd, v * st + po))
+            n = _apply(R, zero, struct.unpack_from('<3f', vd, v * st + no))
+            ln = sum(c * c for c in n) ** 0.5 or 1.0
+            pos.append((-x, y, z))
+            nrm.append((-n[0] / ln, n[1] / ln, n[2] / ln))
+            uv.append(tuple(half_to_f32(h) for h in struct.unpack_from('<2H', vd, v * st + uo)))
+        # the x mirror turns the winding inside out
+        idx = [i for a, b, c in struct.iter_unpack('<3H', p['idata'][:p['nprims'] * 6]) for i in (a, c, b)]
+        att = {'POSITION': g.accessor(pos, 'VEC3', FLOAT, ARRAY, True),
+               'NORMAL': g.accessor(nrm, 'VEC3', FLOAT, ARRAY),
+               'TEXCOORD_0': g.accessor(uv, 'VEC2', FLOAT, ARRAY)}
+        prim = {'attributes': att, 'indices': g.accessor(idx, 'SCALAR', U16, ELEMENTS),
+                'material': p['mat_idx'], 'mode': 4}
+        name = nm(p['name']) or 'part%d' % pi
+        mesh = g.add('meshes', {'name': name, 'primitives': [prim]})
+        g.j['scenes'][0]['nodes'].append(g.add('nodes', {'name': name, 'mesh': mesh}))
+    return g.glb()
+
+def cmd_to_glb(a):
+    m = parse(_read(a.infile))
+    art = None
+    if a.game:
+        from ..archive.assets import ArtIndex
+        art = ArtIndex(a.game)
+    with open(a.outfile, 'wb') as fh:
+        fh.write(to_glb(m, art))
+    print('%s: %d part(s), %d material(s) -> %s' % (a.infile, len(m['parts']), len(m['materials']), a.outfile))
+
 def load_obj(path):
     vs, vns, vts = [], [], []
     groups = []          # (name, mtl, [((vi,ti,ni) x3), ...])
@@ -588,6 +636,10 @@ def main():
 
     p = sub.add_parser('to-obj'); p.add_argument('infile'); p.add_argument('outfile')
     p.set_defaults(fn=cmd_to_obj)
+
+    p = sub.add_parser('to-glb'); p.add_argument('infile'); p.add_argument('outfile')
+    p.add_argument('--game', help='game directory, for textures')
+    p.set_defaults(fn=cmd_to_glb)
 
     p = sub.add_parser('from-obj'); p.add_argument('infile'); p.add_argument('outfile')
     p.add_argument('--sidecar', help='.smb.json from to-obj: exact rebuild (geometry from OBJ)')

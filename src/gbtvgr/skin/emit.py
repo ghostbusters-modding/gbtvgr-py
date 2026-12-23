@@ -61,19 +61,27 @@ def build_mesh(rig, posed, profile, mats, compact=False):
     """mats: source material -> (material ref, uv function of the primitive's uvs)."""
     m = rig.m
     pidx, part_of = part_finder(rig, profile['parts'])
-    V, T, Tpart, Tmat = [], [], [], []
+    V, T, Tpart, Tmat, TB = [], [], [], [], []
+    slot_of, taken, whole = {}, set(), set()
     for pr in posed:
         base = len(V); ref, uvf = mats[pr['mat']]
         uv = uvf(pr['uv'])
+        if 'slot' in pr: slot_of.setdefault(ref, pr['slot'])
         for i in range(len(pr['P'])):
             js, ws = weights4(pr['gbj'][i], pr['weights'][i])
             V.append((pr['P'][i], pr['N'][i], uv[i], js, ws))
+            TB.append((pr['tan'][i], pr['bin'][i]) if 'tan' in pr else None)
+        own = pr.get('part') if pr.get('part') in pidx else None   # a game body keeps its parts
         for tri in pr['tris']:
             votes = {}
             for vi in tri:
                 pn = part_of(V[base + vi][3][0])
                 votes[pn] = votes.get(pn, 0) + 1
-            T.append([base + vi for vi in tri]); Tpart.append(max(votes, key=votes.get)); Tmat.append(ref)
+            T.append([base + vi for vi in tri]); Tpart.append(own or max(votes, key=votes.get)); Tmat.append(ref)
+        if 'slot' in pr:
+            mine = {pidx[pt] for pt in Tpart[len(Tpart) - len(pr['tris']):]}
+            taken |= {(i, pr['slot']) for i in mine}
+            if pr.get('whole'): whole |= mine
     T = np.array(T)
     # shipped triangles are counter-clockwise about their normals
     Pv = np.array([v[0] for v in V]); Nv = np.array([v[1] for v in V])
@@ -86,14 +94,26 @@ def build_mesh(rig, posed, profile, mats, compact=False):
         raise ValueError('%d bones in use; one palette holds %d' % (len(used), bfm.MAX_PALETTE))
     lp = {j: k for k, j in enumerate(used)}
     list_index = len(m['lists']); m['lists'].append(used)
+    if slot_of:   # a game body replaces whole parts, or the target's packet on the same part and slot
+        keep = [p for p in m['packets'][0] if p['parts'][0] not in whole and (p['parts'][0], p['mat']) not in taken]
+    else:
+        keep = [p for p in m['packets'][0]
+                if bfm.nm(m['parts'][p['parts'][0]]['name']).startswith(profile['keep'])
+                and not bfm.nm(m['parts'][p['parts'][0]]['name']).startswith(profile['drop'])]
+    refs = [bfm.nm(e['ref']) for e in m['materials']]
+    busy = {p['mat'] for p in keep}
     mat_index = {}
     for ref in dict.fromkeys(Tmat):
-        m['materials'].append({'ref': ref.encode(), 'refpad': b'\0' * ((-(len(ref) + 1)) % 4), 'embedded': None})
-        mat_index[ref] = len(m['materials']) - 1
-
-    keep = [p for p in m['packets'][0]
-            if bfm.nm(m['parts'][p['parts'][0]]['name']).startswith(profile['keep'])
-            and not bfm.nm(m['parts'][p['parts'][0]]['name']).startswith(profile['drop'])]
+        entry = {'ref': ref.encode(), 'refpad': b'\0' * ((-(len(ref) + 1)) % 4), 'embedded': None}
+        # a game body reuses a slot its packets emptied, so the count stays at the shipped one
+        free = [i for i in range(len(refs)) if i not in busy and i not in mat_index.values()]
+        if slot_of and ref in refs:
+            mat_index[ref] = refs.index(ref)
+        elif ref in slot_of and free:
+            i = slot_of[ref] if slot_of[ref] in free else free[0]
+            m['materials'][i] = entry; mat_index[ref] = i
+        else:
+            m['materials'].append(entry); mat_index[ref] = len(m['materials']) - 1
     new = []
     groups = sorted({(pidx[pt], mt) for pt, mt in zip(Tpart, Tmat)}, key=lambda k: (k[0], mat_index[k[1]]))
     for part_i, ref in groups:
@@ -101,7 +121,9 @@ def build_mesh(rig, posed, profile, mats, compact=False):
         vids, inv = np.unique(tris.ravel(), return_inverse=True)
         nrm = [tuple(map(float, V[i][1])) for i in vids]
         tan, bin_ = [], []
-        for n in nrm:
+        for i, n in zip(vids, nrm):
+            if TB[i] is not None:
+                tan.append(tuple(map(float, TB[i][0]))); bin_.append(tuple(map(float, TB[i][1]))); continue
             n = np.array(n); a = np.array([0, 1, 0]) if abs(n[1]) < 0.9 else np.array([1, 0, 0])
             tt = np.cross(a, n); tt /= np.linalg.norm(tt); bb = np.cross(n, tt)
             tan.append(tuple(tt)); bin_.append(tuple(bb))

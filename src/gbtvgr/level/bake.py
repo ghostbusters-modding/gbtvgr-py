@@ -13,6 +13,7 @@ import numpy as np
 
 from . import textures
 from .mathutil import F32, face_normals, transform_normals, transform_points
+from .sections import RNM_K
 
 DEFAULTS = {
     'ambient': 0.25, 'tint': (1.0, 1.0, 1.0), 'tint_strength': 0.34, 'contrast': 2.0,
@@ -21,7 +22,6 @@ DEFAULTS = {
     'texels_per_unit': 2.0, 'tile_size': 256, 'lightmaps': False,
 }
 PAD = 2                       # texels of chart padding on every side
-NEUTRAL = 128                 # the lightmap shader doubles what it samples
 
 
 def settings_of(doc, overrides=None):
@@ -428,7 +428,7 @@ def bake_lightmaps(doc, section, plan, settings=None, template_tile=None, progre
     pos, nrm, covered = _rasterise(plan)
     if progress:
         progress(1, 3)
-    img = np.full((h, w, 3), NEUTRAL / 255.0)
+    img = np.zeros((h, w, 3))
     if covered.any():
         lights = lights_of(doc)
         p = pos[covered]
@@ -441,11 +441,11 @@ def bake_lightmaps(doc, section, plan, settings=None, template_tile=None, progre
         lit = np.zeros((h, w, 3))
         lit[covered] = rgb
         lit, cov2 = _dilate(lit, covered)
-        img[cov2] = lit[cov2] * 0.5
+        img[cov2] = lit[cov2]
     if progress:
         progress(2, 3)
     rgba = np.empty((h, w, 4), np.uint8)
-    rgba[:, :, :3] = np.clip(np.round(img * 255.0), 0, 255).astype(np.uint8)
+    rgba[:, :, :3] = np.clip(np.round((0.5 + img / RNM_K) * 255.0), 0, 255).astype(np.uint8)
     rgba[:, :, 3] = 255
     tile = textures.encode_raw(rgba, template=template_tile, fmt=textures.FMT_BGRA8)
     if progress:
@@ -483,12 +483,19 @@ def ambient_from_env(faces, size=16):
     return out
 
 
+def _half(face):
+    """The game reads a cube byte as A = (2*b)^2, so light v is stored as v/2."""
+    f = np.asarray(face, np.uint8).copy()
+    f[..., :3] = (f[..., :3].astype(np.uint16) + 1) // 2
+    return f
+
+
 def bake_probes(probes, cubemap_fn, template_ambient=None, template_env=None, size=64):
     """[(ambient .tex bytes, env .tex bytes)] per probe node."""
     out = []
     for p in probes:
         pos = p.world_pos() if hasattr(p, 'world_pos') else np.asarray(p, np.float64)
-        faces = [np.asarray(f, np.uint8) for f in cubemap_fn(pos, size)]
+        faces = [_half(f) for f in cubemap_fn(pos, size)]
         env = textures.encode_raw(faces, template=template_env, fmt=textures.FMT_CUBE)
         amb = textures.encode_raw(ambient_from_env(faces), template=template_ambient,
                                   fmt=textures.FMT_CUBE)

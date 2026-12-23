@@ -235,6 +235,16 @@ def _packed_colors(col):
     return np.ascontiguousarray(col[:, [2, 1, 0, 3]], dtype=np.uint8)
 
 
+RNM_K = 4.0 * 3.0 ** 0.25
+
+
+def rnm_bytes(col):
+    """Light bytes (255 = the texture at full) as the game reads slots 19..21: L = sign*(4*(b-0.5))^2."""
+    c = np.asarray(col, np.float64).copy()
+    c[:, :3] = (0.5 + c[:, :3] / 255.0 / RNM_K) * 255.0
+    return np.clip(np.rint(c), 0, 255).astype(np.uint8)
+
+
 def pack_vertices(pos, nrm, uv, lm, col, idx, lightmapped):
     decl = DECL_LM64 if lightmapped else DECL72
     st = decl_stride(decl)
@@ -254,8 +264,10 @@ def pack_vertices(pos, nrm, uv, lm, col, idx, lightmapped):
         buf[:, 56:60] = lmv
         buf[:, 60:64] = c
     else:
-        for off in (56, 60, 64, 68):
-            buf[:, off:off + 4] = c
+        buf[:, 56:60] = c
+        r = _packed_colors(rnm_bytes(col))
+        for off in (60, 64, 68):
+            buf[:, off:off + 4] = r
     return decl, buf.tobytes()
 
 

@@ -10,6 +10,7 @@ from gbtvgr.level import bake
 from gbtvgr.level import geometry_primitives as primitives
 from gbtvgr.level import textures
 from gbtvgr.level.scene import Document, LightNode, MeshNode, ProbeNode, SectionNode
+from gbtvgr.level.sections import RNM_K
 
 LIGHT = (10.0, 4.0, 10.0)
 
@@ -79,9 +80,11 @@ def test_lightmap_plan_and_bake():
 
     def texel(f):
         u, v = lmuv[f].mean(axis=0)
-        return img[min(h - 1, int(v * h)), min(w - 1, int(u * w)), :3].astype(float).mean()
+        b = img[min(h - 1, int(v * h)), min(w - 1, int(u * w)), :3].astype(float).mean()
+        return (b / 255.0 - 0.5) * RNM_K
 
-    assert texel(near_f) > texel(far_f) + 10, (texel(near_f), texel(far_f))
+    assert img[:, :, :3].min() >= 128
+    assert texel(near_f) > texel(far_f) + 0.075, (texel(near_f), texel(far_f))
 
 
 def test_probe_bake_with_raster_fallback():
